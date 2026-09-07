@@ -1,0 +1,133 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+from openpyxl import load_workbook
+
+from ..domain.models import CaseSnapshot, Category, Dataset
+
+
+HEADER_ALIASES = {
+    "case_id": {"case_id", "case id", "编号", "案例id", "案例 ID"},
+    "category": {"category", "类别", "类型"},
+    "query": {"query", "问题", "用户问题", "prompt"},
+    "answer": {"answer", "回答", "模型回答", "response"},
+    "reference_material": {"reference_material", "参考材料", "参考答案", "reference"},
+    "evaluation_as_of": {"evaluation_as_of", "评测基准日期", "基准日期", "as_of"},
+}
+
+
+def _header_key(value: Any) -> str:
+    return str(value or "").strip().lower().replace("\n", " ")
+
+
+def _category(value: Any, default: Category | None) -> Category:
+    raw = str(value or "").strip()
+    aliases = {
+        "知识问答": Category.KNOWLEDGE_QA,
+        "knowledge_qa": Category.KNOWLEDGE_QA,
+        "知识问答类": Category.KNOWLEDGE_QA,
+        "文化创作": Category.CULTURAL_CREATION,
+        "cultural_creation": Category.CULTURAL_CREATION,
+        "文化创作类": Category.CULTURAL_CREATION,
+    }
+    if raw in aliases:
+        return aliases[raw]
+    if not raw and default:
+        return default
+    raise ValueError(f"未知类别: {raw or '<空>'}")
+
+
+def _as_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return str(value)
+
+
+def _as_date(value: Any, fallback: date) -> date:
+    if value in (None, ""):
+        return fallback
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value).strip()[:10])
+    except ValueError as exc:
+        raise ValueError(f"无法解析评测基准日期: {value}") from exc
+
+
+def import_xlsx(path: str | Path, *, sheet_name: str | None = None, default_category: Category | str | None = None) -> Dataset:
+    path = Path(path)
+    workbook = load_workbook(path, read_only=True, data_only=False)
+    if not workbook.sheetnames:
+        raise ValueError("工作簿没有工作表")
+    sheet_name = sheet_name or workbook.sheetnames[0]
+    if sheet_name not in workbook.sheetnames:
+        raise ValueError(f"不存在工作表: {sheet_name}")
+    sheet = workbook[sheet_name]
+    rows = list(sheet.iter_rows(values_only=False))
+    if not rows:
+        raise ValueError("工作表为空")
+    headers = [_as_text(cell.value).strip() for cell in rows[0]]
+    normalized = {_header_key(value): index for index, value in enumerate(headers) if value}
+    mapping: dict[str, int] = {}
+    for field, aliases in HEADER_ALIASES.items():
+        for alias in aliases:
+            if _header_key(alias) in normalized:
+                mapping[field] = normalized[_header_key(alias)]
+                break
+    if "query" not in mapping or "answer" not in mapping:
+        raise ValueError("缺少必需列 query/answer（可使用问题/回答中文列名）")
+    if "category" not in mapping and default_category is None:
+        raise ValueError("缺少 category 列，或导入时提供统一类别")
+    default = None if default_category is None else _category(default_category, None)
+    dataset_id = f"dataset_{hashlib.sha256(path.read_bytes()).hexdigest()[:12]}"
+    cases: list[CaseSnapshot] = []
+    used_ids: set[str] = set()
+    today = date.today()
+    for row_number, cells in enumerate(rows[1:], start=2):
+        formula_columns = [headers[index] for index, cell in enumerate(cells) if index < len(headers) and cell.data_type == "f"]
+        if formula_columns:
+            raise ValueError(f"第 {row_number} 行包含公式列 {', '.join(formula_columns)}；请先转换为文本值")
+        values = {header: (cells[index].value if index < len(cells) else None) for index, header in enumerate(headers) if header}
+        if not any(value not in (None, "") for value in values.values()):
+            continue
+        query = _as_text(cells[mapping["query"]].value).strip()
+        if not query:
+            raise ValueError(f"第 {row_number} 行 query 为空")
+        case_id = _as_text(cells[mapping["case_id"]].value).strip() if "case_id" in mapping else f"row-{row_number}"
+        if not case_id:
+            case_id = f"row-{row_number}"
+        if case_id in used_ids:
+            raise ValueError(f"第 {row_number} 行 case_id 重复: {case_id}")
+        used_ids.add(case_id)
+        category = _category(cells[mapping["category"]].value, default) if "category" in mapping else default
+        if category is None:
+            raise ValueError(f"第 {row_number} 行类别为空")
+        answer = _as_text(cells[mapping["answer"]].value)
+        reference = _as_text(cells[mapping["reference_material"]].value) or None if "reference_material" in mapping else None
+        as_of = _as_date(cells[mapping["evaluation_as_of"]].value, today) if "evaluation_as_of" in mapping else today
+        content = json.dumps({"case_id": case_id, "category": category.value, "query": query, "answer": answer, "row": row_number}, ensure_ascii=False, sort_keys=True)
+        cases.append(CaseSnapshot(
+            dataset_id=dataset_id,
+            source_sheet=sheet_name,
+            source_row=row_number,
+            original_case_id=case_id,
+            category=category,
+            query=query,
+            answer=answer,
+            reference_material=reference,
+            evaluation_as_of=as_of,
+            original_columns=values,
+            content_hash=hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        ))
+    if not cases:
+        raise ValueError("没有可导入的非空 case")
+    return Dataset(id=dataset_id, filename=path.name, source_sheet=sheet_name, cases=cases, headers=headers)
