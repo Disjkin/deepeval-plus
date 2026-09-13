@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from typing import Any
 
 import httpx
 
+from ..config import load_env_file
 
 class BrowserAgentError(RuntimeError):
     def __init__(self, message: str, *, code: str = "BROWSER_AGENT_ERROR", retryable: bool = True):
@@ -19,7 +21,7 @@ class BrowserAgentClient:
 
     def __init__(self, *, base_url: str, api_key: str | None = None, profile_id: str | None = None, timeout_seconds: float = 30, poll_interval_seconds: float = 1.0, transport: httpx.AsyncBaseTransport | None = None):
         self.base_url = base_url.rstrip("/")
-        self.api_key = api_key if api_key is not None else os.getenv("BROWSER_AGENT_API_KEY")
+        self.api_key = api_key if api_key is not None else (os.getenv("BROWSER_AGENT_API_KEY") or load_env_file().get("BROWSER_AGENT_API_KEY"))
         self.profile_id = profile_id
         self.timeout_seconds = timeout_seconds
         self.poll_interval_seconds = poll_interval_seconds
@@ -85,8 +87,21 @@ class BrowserAgentClient:
         if not task_id:
             raise BrowserAgentError("Browser Agent 提交响应缺少 task_id", code="INVALID_SUBMIT_RESPONSE", retryable=True)
         terminal = {"completed", "partial", "failed", "cancelled", "expired"}
+        budget = request.get("budget") if isinstance(request.get("budget"), dict) else {}
+        wall_timeout = budget.get("wall_timeout_seconds", self.timeout_seconds)
+        try:
+            max_poll_seconds = max(float(wall_timeout), self.timeout_seconds)
+        except (TypeError, ValueError):
+            max_poll_seconds = self.timeout_seconds
+        deadline = time.monotonic() + max_poll_seconds
         current = submitted
         while current.get("status") not in terminal:
-            await asyncio.sleep(self.poll_interval_seconds)
+            if time.monotonic() >= deadline:
+                raise BrowserAgentError(
+                    f"Browser Agent 轮询超过本地上限 {max_poll_seconds:g} 秒，远程任务 {task_id} 仍未结束。",
+                    code="POLL_TIMEOUT",
+                    retryable=True,
+                )
+            await asyncio.sleep(min(self.poll_interval_seconds, max(0.0, deadline - time.monotonic())))
             current = await self.status(task_id)
         return await self.result(task_id)

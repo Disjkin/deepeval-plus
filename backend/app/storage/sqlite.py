@@ -70,6 +70,11 @@ class SQLiteStore:
             rows = db.execute("SELECT payload FROM checklists ORDER BY created_at DESC").fetchall()
         return [ChecklistVersion.model_validate_json(row["payload"]) for row in rows]
 
+    def delete_checklist(self, checklist_id: str) -> bool:
+        with self._connect() as db:
+            cursor = db.execute("DELETE FROM checklists WHERE id = ?", (checklist_id,))
+        return cursor.rowcount > 0
+
     def save_dataset(self, value: Dataset) -> Dataset:
         payload = value.model_dump_json()
         with self._connect() as db:
@@ -80,6 +85,16 @@ class SQLiteStore:
         with self._connect() as db:
             row = db.execute("SELECT payload FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
         return Dataset.model_validate_json(row["payload"]) if row else None
+
+    def list_datasets(self) -> list[Dataset]:
+        with self._connect() as db:
+            rows = db.execute("SELECT payload FROM datasets ORDER BY created_at DESC").fetchall()
+        return [Dataset.model_validate_json(row["payload"]) for row in rows]
+
+    def delete_dataset(self, dataset_id: str) -> bool:
+        with self._connect() as db:
+            cursor = db.execute("DELETE FROM datasets WHERE id = ?", (dataset_id,))
+        return cursor.rowcount > 0
 
     def save_run(self, value: Run) -> Run:
         payload = value.model_dump_json()

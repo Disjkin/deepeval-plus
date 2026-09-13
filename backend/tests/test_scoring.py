@@ -42,6 +42,21 @@ def test_invalid_or_incomplete_results_fail_instead_of_ignoring_missing_items():
     assert result.errors
 
 
+def test_problem_items_must_have_non_passing_score():
+    result = aggregate_role_result(
+        role="executor",
+        stage_attempt_id="attempt",
+        items=[
+            item("case", "attempt", "executor", "A", ItemStatus.PROBLEM, 4, finding("executor", "A", 1, "bad")),
+            item("case", "attempt", "executor", "B", ItemStatus.PASS, 4),
+            item("case", "attempt", "executor", "C", ItemStatus.PASS, 4),
+        ],
+        checklist=checklist(),
+    )
+    assert result.score_state is ScoreState.FAILED
+    assert any("problem 必须带 0~3 分" in error for error in result.errors)
+
+
 def test_pending_never_gets_a_fabricated_score():
     from app.domain.models import PendingConcern
 

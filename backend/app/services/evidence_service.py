@@ -10,15 +10,20 @@ from ..providers.browser_agent_client import BrowserAgentClient
 class BrowserAgentEvidenceService:
     def __init__(self, client: BrowserAgentClient):
         self.client = client
+        self.max_search_requests = 100
+        self.max_content_requests = 300
 
     @classmethod
     def from_config(cls, config: RunConfig) -> "BrowserAgentEvidenceService":
-        return cls(BrowserAgentClient(
+        service = cls(BrowserAgentClient(
             base_url=config.browser_agent_base_url,
             profile_id=config.browser_agent_profile_id,
             timeout_seconds=config.browser_agent_timeout_seconds,
             poll_interval_seconds=config.browser_agent_poll_interval_seconds,
         ))
+        service.max_search_requests = config.max_search_requests
+        service.max_content_requests = config.max_content_requests
+        return service
 
     async def collect(self, *, run_id: str, case: CaseSnapshot, phase: str = "initial_evidence", claims: list[dict[str, Any]] | None = None, search_hints: list[str] | None = None) -> tuple[list[Evidence], list[dict[str, Any]], dict[str, Any]]:
         if not case.answer.strip() and not claims:
@@ -32,8 +37,8 @@ class BrowserAgentEvidenceService:
             "preferred_domains": [],
             "profile_id": self.client.profile_id,
             "budget": {
-                "max_searches": 3,
-                "max_page_reads": 5,
+                "max_searches": self.max_search_requests,
+                "max_page_reads": self.max_content_requests,
                 "max_agent_actions": 12,
                 "active_timeout_seconds": 180,
                 "human_wait_timeout_seconds": 900,

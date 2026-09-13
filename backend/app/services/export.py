@@ -34,12 +34,14 @@ def _findings_text(findings, evidence_by_id: dict[str, Evidence]) -> str:
         return "无"
     blocks: list[str] = []
     for index, finding in enumerate(findings, start=1):
-        urls = []
+        sources = []
         for evidence_id in finding.evidence_ids:
             evidence = evidence_by_id.get(evidence_id)
             if evidence and evidence.url and evidence.url.startswith(("http://", "https://")):
-                urls.append(evidence.url)
-        source = "\n核查来源: " + " ".join(dict.fromkeys(urls)) if urls else ""
+                sources.append(evidence.url)
+            elif evidence and evidence.source_type == "document":
+                sources.append(evidence.title)
+        source = "\n核查来源: " + "；".join(dict.fromkeys(sources)) if sources else ""
         blocks.append(f"[问题 {index}] {finding.checklist_id} {finding.label}（{finding.score} 分）\n{finding.summary}\n理由：{finding.explanation}{source}")
     return "\n\n".join(blocks)
 
@@ -130,8 +132,12 @@ def export_run(run: Run, dataset: Dataset, output_path: str | Path, *, evidence:
             if not role_result:
                 continue
             for finding in findings:
-                urls = [evidence_by_id[eid].url for eid in finding.evidence_ids if eid in evidence_by_id and evidence_by_id[eid].url]
-                problems.append([case.original_case_id if case else result.case_snapshot_id, role_result.role, finding.id, finding.checklist_id, finding.label, finding.score, finding.answer_quote, finding.explanation, "\n".join(finding.evidence_ids), "\n".join(urls)])
+                sources = [
+                    evidence_by_id[eid].url or evidence_by_id[eid].title
+                    for eid in finding.evidence_ids
+                    if eid in evidence_by_id
+                ]
+                problems.append([case.original_case_id if case else result.case_snapshot_id, role_result.role, finding.id, finding.checklist_id, finding.label, finding.score, finding.answer_quote, finding.explanation, "\n".join(finding.evidence_ids), "\n".join(sources)])
 
     evidence_sheet = workbook.create_sheet("事实核验明细")
     evidence_sheet.append(["证据ID", "运行ID", "来源类型", "标题", "URL", "摘录", "获取状态", "查询词", "角色判断"])

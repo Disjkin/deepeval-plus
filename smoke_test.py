@@ -278,14 +278,14 @@ check("case 状态为部分失败", f_first.get("execution_status") == "部分�
 print("=" * 70)
 print("7. 模型档案与密钥")
 status, payload = req("POST", "/api/profiles", body={
-    "name": "executor-实测", "role": "executor", "base_url": "https://model.example/v1", "model": "model-x", "api_key": "sk-live-secret-12345",
+    "name": "executor-实测", "role": "executor", "base_url": "https://model.example/v1", "model": "model-x", "api_key": "test-profile-secret-12345",
 })
 check("创建档案 200", status == 200)
-check("密钥不返回明文", status == 200 and "api_key" not in payload and payload.get("api_key_configured") is True and payload.get("api_key_masked") != "sk-live-secret-12345", str({k: v for k, v in payload.items() if "key" in k}))
+check("密钥不返回明文", status == 200 and "api_key" not in payload and payload.get("api_key_configured") is True and payload.get("api_key_masked") != "test-profile-secret-12345", str({k: v for k, v in payload.items() if "key" in k}))
 profile_id = payload.get("id")
 status, payload = req("GET", "/api/profiles")
-check("列表只含掩码", status == 200 and "sk-live-secret-12345" not in json.dumps(payload, ensure_ascii=False) and payload["items"][0]["api_key_masked"])
-status, payload = req("PATCH", f"/api/profiles/{profile_id}", body={"api_key": "sk-new-secret-999"})
+check("列表只含掩码", status == 200 and "test-profile-secret-12345" not in json.dumps(payload, ensure_ascii=False) and payload["items"][0]["api_key_masked"])
+status, payload = req("PATCH", f"/api/profiles/{profile_id}", body={"api_key": "test-profile-rotated-999"})
 check("轮换密钥", status == 200 and payload.get("api_key_masked"))
 status, payload = req("PATCH", f"/api/profiles/{profile_id}", body={"api_key": None})
 check("空密钥保持原样（不误清）", status == 200 and payload.get("api_key_configured") is True)

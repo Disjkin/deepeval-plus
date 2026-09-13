@@ -23,7 +23,7 @@ DeepEval-Plus 是一个本机运行、单用户的中文 Web 评测应用。它�
 - ⚖️ **五档整数评分**：仅允许 0/1/2/3/4；case 分数取最低分，不平均、不累计扣分；0/1 为 badcase，2/3/4 为可用
 - 🔍 **按需联网取证**：轻量模型初筛待核验事实 → 豆包 Web Search / Browser Agent 获取证据 → 证据映射与来源链接回填
 - 🤝 **双模型独立结果**：执行者原始分数不被找错者覆盖；找错者输出「补查后建议分」供人工参考
-- 🔐 **服务端密钥管理**：API Key 仅保存于本地 `.local/secrets.json`，界面只显示掩码
+- 🔐 **服务端密钥管理**：API Key 仅保存于本地 `.env`，界面只显示掩码；`.env` 已加入 Git 忽略
 - 📊 **Excel 批量进出**：导入（含中文列名别名映射）→ 校验 → 运行 → 导出（含人工仲裁列与来源链接）
 - 🧪 **模拟 Provider**：内置 demo / demo_pending / demo_finder_failure 三种模拟通道，无需真实模型即可验证全流程
 
@@ -87,7 +87,7 @@ python -m uvicorn app.main:app --app-dir backend --reload
 
 ### 使用步骤
 
-1. **配置模型档案**：在「接口配置」中保存轻量预检、执行者或找错者的 Chat Completions 模型档案（Base URL、模型名、API Key）。密钥只写入服务端 `.local/secrets.json`，列表仅显示掩码；
+1. **配置模型档案**：在「接口配置」中保存轻量预检、执行者或找错者的 Chat Completions 模型档案（Base URL、模型名、API Key）。密钥只写入服务端 `.env`，列表仅显示掩码；首次运行会把旧版 `.local/secrets.json` 迁移到 `.env`；
 2. **导入 checklist**：分别导入知识问答、文化创作两类任务的 Markdown checklist；
 3. **导入评测集**：上传 `.xlsx`，必需列为 `category`、`query`、`answer`（支持对应中文列名）；
 4. **创建运行**：选择 Chat Completions 协议、执行者/找错者模型档案，取证方式选「豆包 Web Search」；

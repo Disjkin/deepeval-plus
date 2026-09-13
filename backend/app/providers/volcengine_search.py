@@ -4,10 +4,11 @@ import hashlib
 import html
 import ipaddress
 import re
+import socket
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -50,12 +51,34 @@ def _is_public_url(url: str) -> bool:
         if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
             return False
         try:
-            address = ipaddress.ip_address(host)
-            return not (address.is_private or address.is_loopback or address.is_link_local or address.is_reserved)
+            addresses = [ipaddress.ip_address(host)]
         except ValueError:
-            return True
-    except ValueError:
+            try:
+                infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            except socket.gaierror:
+                return False
+            addresses = []
+            for info in infos:
+                sockaddr = info[4]
+                if sockaddr:
+                    try:
+                        addresses.append(ipaddress.ip_address(sockaddr[0]))
+                    except ValueError:
+                        return False
+        return bool(addresses) and all(_is_public_address(address) for address in addresses)
+    except (OSError, ValueError):
         return False
+
+
+def _is_public_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return not (
+        address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_reserved
+        or address.is_multicast
+        or address.is_unspecified
+    )
 
 
 class VolcengineWebSearchProvider:
@@ -92,8 +115,16 @@ class VolcengineWebSearchProvider:
         if not _is_public_url(url):
             return "", "unavailable"
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds, follow_redirects=True, headers={"User-Agent": "evaluation-framework/0.1"}) as client:
+            async with httpx.AsyncClient(timeout=self.timeout_seconds, follow_redirects=False, headers={"User-Agent": "evaluation-framework/0.1"}) as client:
                 response = await client.get(url)
+                if response.is_redirect:
+                    location = response.headers.get("location")
+                    redirect_url = urljoin(url, location) if location else ""
+                    if not redirect_url or not _is_public_url(redirect_url):
+                        return "", "unavailable"
+                    response = await client.get(redirect_url)
+                    if response.is_redirect:
+                        return "", "unavailable"
                 response.raise_for_status()
                 content_type = response.headers.get("content-type", "")
                 if "text/html" not in content_type and "text/plain" not in content_type:

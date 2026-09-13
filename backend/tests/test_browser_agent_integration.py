@@ -4,7 +4,7 @@ from datetime import date
 import httpx
 
 from app.domain.models import CaseSnapshot, Category, ChecklistItem, ChecklistVersion, Run, RunConfig
-from app.providers.browser_agent_client import BrowserAgentClient
+from app.providers.browser_agent_client import BrowserAgentClient, BrowserAgentError
 from app.services.evidence_service import BrowserAgentEvidenceService
 from app.services.evaluation import EvaluationRunner
 
@@ -61,3 +61,25 @@ def test_browser_agent_failure_becomes_pending_not_answer_error():
     assert case_result.executor.score_state.value == "provisional"
     assert any("REMOTE_DOWN" in error for error in case_result.errors)
 
+
+def test_browser_agent_polling_has_local_timeout():
+    async def handler(request: httpx.Request):
+        if request.method == "POST":
+            return httpx.Response(200, json={"task_id": "task_remote_1", "status": "running"})
+        return httpx.Response(200, json={"task_id": "task_remote_1", "status": "running"})
+
+    async def run():
+        client = BrowserAgentClient(
+            base_url="http://agent.test",
+            timeout_seconds=0.001,
+            poll_interval_seconds=0.0001,
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            await client.research({"budget": {"wall_timeout_seconds": 0.001}})
+        except BrowserAgentError as exc:
+            assert exc.code == "POLL_TIMEOUT"
+        else:
+            raise AssertionError("polling should time out locally")
+
+    asyncio.run(run())

@@ -9,6 +9,7 @@ from typing import Any
 from openpyxl import load_workbook
 
 from ..domain.models import CaseSnapshot, Category, Dataset
+from .xlsx_attachments import extract_case_attachments
 
 
 HEADER_ALIASES = {
@@ -18,6 +19,7 @@ HEADER_ALIASES = {
     "answer": {"answer", "回答", "模型回答", "response"},
     "reference_material": {"reference_material", "参考材料", "参考答案", "reference"},
     "evaluation_as_of": {"evaluation_as_of", "评测基准日期", "基准日期", "as_of"},
+    "files": {"files", "file", "attachments", "attachment", "document", "documents", "文件", "附件", "文档", "材料"},
 }
 
 
@@ -34,6 +36,9 @@ def _category(value: Any, default: Category | None) -> Category:
         "文化创作": Category.CULTURAL_CREATION,
         "cultural_creation": Category.CULTURAL_CREATION,
         "文化创作类": Category.CULTURAL_CREATION,
+        "文档理解": Category.DOCUMENT_UNDERSTANDING,
+        "document_understanding": Category.DOCUMENT_UNDERSTANDING,
+        "文档理解类": Category.DOCUMENT_UNDERSTANDING,
     }
     if raw in aliases:
         return aliases[raw]
@@ -63,16 +68,23 @@ def _as_date(value: Any, fallback: date) -> date:
         raise ValueError(f"无法解析评测基准日期: {value}") from exc
 
 
-def import_xlsx(path: str | Path, *, sheet_name: str | None = None, default_category: Category | str | None = None) -> Dataset:
+def _cell_value(cells, index: int) -> Any:
+    return cells[index].value if index < len(cells) else None
+
+
+def import_xlsx(path: str | Path, *, sheet_name: str | None = None, default_category: Category | str | None = None, attachment_dir: str | Path | None = None) -> Dataset:
     path = Path(path)
     workbook = load_workbook(path, read_only=True, data_only=False)
-    if not workbook.sheetnames:
-        raise ValueError("工作簿没有工作表")
-    sheet_name = sheet_name or workbook.sheetnames[0]
-    if sheet_name not in workbook.sheetnames:
-        raise ValueError(f"不存在工作表: {sheet_name}")
-    sheet = workbook[sheet_name]
-    rows = list(sheet.iter_rows(values_only=False))
+    try:
+        if not workbook.sheetnames:
+            raise ValueError("工作簿没有工作表")
+        sheet_name = sheet_name or workbook.sheetnames[0]
+        if sheet_name not in workbook.sheetnames:
+            raise ValueError(f"不存在工作表: {sheet_name}")
+        sheet = workbook[sheet_name]
+        rows = list(sheet.iter_rows(values_only=False))
+    finally:
+        workbook.close()
     if not rows:
         raise ValueError("工作表为空")
     headers = [_as_text(cell.value).strip() for cell in rows[0]]
@@ -88,7 +100,17 @@ def import_xlsx(path: str | Path, *, sheet_name: str | None = None, default_cate
     if "category" not in mapping and default_category is None:
         raise ValueError("缺少 category 列，或导入时提供统一类别")
     default = None if default_category is None else _category(default_category, None)
-    dataset_id = f"dataset_{hashlib.sha256(path.read_bytes()).hexdigest()[:12]}"
+    id_material = path.read_bytes() + b"\0sheet:" + sheet_name.encode("utf-8")
+    dataset_id = f"dataset_{hashlib.sha256(id_material).hexdigest()[:12]}"
+    attachments_by_row = {}
+    if "files" in mapping:
+        attachments_by_row = extract_case_attachments(
+            path,
+            sheet_name=sheet_name,
+            file_column=mapping["files"] + 1,
+            dataset_id=dataset_id,
+            attachment_dir=attachment_dir or path.parent / "document_files",
+        )
     cases: list[CaseSnapshot] = []
     used_ids: set[str] = set()
     today = date.today()
@@ -99,21 +121,26 @@ def import_xlsx(path: str | Path, *, sheet_name: str | None = None, default_cate
         values = {header: (cells[index].value if index < len(cells) else None) for index, header in enumerate(headers) if header}
         if not any(value not in (None, "") for value in values.values()):
             continue
-        query = _as_text(cells[mapping["query"]].value).strip()
+        query = _as_text(_cell_value(cells, mapping["query"])).strip()
         if not query:
             raise ValueError(f"第 {row_number} 行 query 为空")
-        case_id = _as_text(cells[mapping["case_id"]].value).strip() if "case_id" in mapping else f"row-{row_number}"
+        case_id = _as_text(_cell_value(cells, mapping["case_id"])).strip() if "case_id" in mapping else f"row-{row_number}"
         if not case_id:
             case_id = f"row-{row_number}"
         if case_id in used_ids:
             raise ValueError(f"第 {row_number} 行 case_id 重复: {case_id}")
         used_ids.add(case_id)
-        category = _category(cells[mapping["category"]].value, default) if "category" in mapping else default
+        category = _category(_cell_value(cells, mapping["category"]), default) if "category" in mapping else default
         if category is None:
             raise ValueError(f"第 {row_number} 行类别为空")
-        answer = _as_text(cells[mapping["answer"]].value)
-        reference = _as_text(cells[mapping["reference_material"]].value) or None if "reference_material" in mapping else None
-        as_of = _as_date(cells[mapping["evaluation_as_of"]].value, today) if "evaluation_as_of" in mapping else today
+        attachments = attachments_by_row.get(row_number, [])
+        if category is Category.DOCUMENT_UNDERSTANDING and "files" not in mapping:
+            raise ValueError("文档理解评测集必须包含 files/文件/附件 列")
+        if category is Category.DOCUMENT_UNDERSTANDING and not attachments:
+            raise ValueError(f"第 {row_number} 行是文档理解，但文件列没有可解析的嵌入附件")
+        answer = _as_text(_cell_value(cells, mapping["answer"]))
+        reference = _as_text(_cell_value(cells, mapping["reference_material"])) or None if "reference_material" in mapping else None
+        as_of = _as_date(_cell_value(cells, mapping["evaluation_as_of"]), today) if "evaluation_as_of" in mapping else today
         content = json.dumps({"case_id": case_id, "category": category.value, "query": query, "answer": answer, "row": row_number}, ensure_ascii=False, sort_keys=True)
         cases.append(CaseSnapshot(
             dataset_id=dataset_id,
@@ -125,6 +152,7 @@ def import_xlsx(path: str | Path, *, sheet_name: str | None = None, default_cate
             answer=answer,
             reference_material=reference,
             evaluation_as_of=as_of,
+            attachments=attachments,
             original_columns=values,
             content_hash=hashlib.sha256(content.encode("utf-8")).hexdigest(),
         ))

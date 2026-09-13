@@ -9,6 +9,16 @@ from ..domain.models import ChecklistItem, Finding, ItemResult, ItemStatus, Pend
 from ..domain.scoring import attach_evidence_to_findings
 
 
+def _string_list(value: Any, *, field_name: str) -> list[str]:
+    if value in (None, ""):
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [str(item) for item in value if item not in (None, "")]
+    raise ValueError(f"{field_name} 必须是字符串数组")
+
+
 class ChatCompletionsEvaluationProvider:
     """将兼容 Chat Completions 的结构化 JSON 转成评测领域对象。"""
 
@@ -191,8 +201,8 @@ class ChatCompletionsEvaluationProvider:
                 query_requirement=finding.get("query_requirement"),
                 explanation=str(finding.get("explanation", "")),
                 score_rule_basis=str(finding.get("score_rule_basis", (item.score_rules.get(int(finding.get("score", 0)), "") if item else ""))),
-                evidence_ids=[str(value) for value in finding.get("evidence_ids", [])],
-                claim_ids=[str(value) for value in finding.get("claim_ids", [])],
+                evidence_ids=_string_list(finding.get("evidence_ids"), field_name=f"{item_id}.findings.evidence_ids"),
+                claim_ids=_string_list(finding.get("claim_ids"), field_name=f"{item_id}.findings.claim_ids"),
             ) for finding in raw_findings]
             raw_pending = raw.get("pending_concerns") or []
             if status is not ItemStatus.NEEDS_VERIFICATION:
@@ -207,7 +217,7 @@ class ChatCompletionsEvaluationProvider:
                 ]
             else:
                 raise ValueError(f"{item_id}: pending_concerns 必须是对象数组或字符串数组")
-            pending_concerns = [PendingConcern(checklist_id=item_id, claim_ids=[str(value) for value in concern.get("claim_ids", [])], description=str(concern.get("description", "")), reason=str(concern.get("reason", ""))) for concern in raw_pending]
+            pending_concerns = [PendingConcern(checklist_id=item_id, claim_ids=_string_list(concern.get("claim_ids"), field_name=f"{item_id}.pending_concerns.claim_ids"), description=str(concern.get("description", "")), reason=str(concern.get("reason", ""))) for concern in raw_pending]
             score = raw.get("score")
             if status in {ItemStatus.NOT_APPLICABLE, ItemStatus.NEEDS_VERIFICATION}:
                 score = None

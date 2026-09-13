@@ -10,9 +10,11 @@ from .evidence_service import _parse_datetime
 
 
 class DoubaoEvidenceService:
-    def __init__(self, provider: VolcengineWebSearchProvider, *, max_results: int = 5):
+    def __init__(self, provider: VolcengineWebSearchProvider, *, max_results: int = 5, max_search_requests: int = 100, max_content_requests: int = 300):
         self.provider = provider
         self.max_results = max_results
+        self.max_search_requests = max_search_requests
+        self.max_content_requests = max_content_requests
 
     @classmethod
     def from_config(cls, config: RunConfig, api_key: str) -> "DoubaoEvidenceService":
@@ -23,6 +25,8 @@ class DoubaoEvidenceService:
                 timeout_seconds=config.doubao_search_timeout_seconds,
             ),
             max_results=config.doubao_search_max_results,
+            max_search_requests=config.max_search_requests,
+            max_content_requests=config.max_content_requests,
         )
 
     async def collect(self, *, run_id: str, case: CaseSnapshot, claims: list[dict[str, Any]] | None = None, search_hints: list[str] | None = None) -> tuple[list[Evidence], list[dict[str, Any]], dict[str, Any]]:
@@ -37,9 +41,15 @@ class DoubaoEvidenceService:
         evidence: list[Evidence] = []
         unresolved: list[dict[str, Any]] = []
         search_log: list[dict[str, Any]] = []
+        search_requests = 0
+        content_requests = 0
         for claim in claim_payload:
+            if search_requests >= self.max_search_requests:
+                unresolved.append({"claim_id": claim.get("claim_id", "unknown"), "reason": "已达到本次运行的搜索请求预算。"})
+                continue
             query = (search_hints or [claim.get("statement", case.query)])[0]
             try:
+                search_requests += 1
                 hits = await self.provider.search(query, count=self.max_results)
             except VolcengineSearchError as exc:
                 unresolved.append({"claim_id": claim.get("claim_id", "unknown"), "reason": str(exc)})
@@ -49,7 +59,11 @@ class DoubaoEvidenceService:
                 content = hit.get("content") or hit.get("snippet", "")
                 fetch_status = "success" if len(content) >= 120 else "unavailable"
                 if len(content) < 120:
-                    content, fetch_status = await self.provider.fetch_content(hit["url"])
+                    if content_requests >= self.max_content_requests:
+                        fetch_status = "budget_exhausted"
+                    else:
+                        content_requests += 1
+                        content, fetch_status = await self.provider.fetch_content(hit["url"])
                 if fetch_status != "success" or len(content) < 80:
                     continue
                 evidence.append(Evidence(
@@ -72,4 +86,4 @@ class DoubaoEvidenceService:
             search_log.append({"claim_id": claim.get("claim_id"), "query": query, "result_count": len(hits), "source_found": found})
             if not found:
                 unresolved.append({"claim_id": claim.get("claim_id", "unknown"), "reason": "搜索结果没有取得可引用的来源正文。", "attempted_queries": [query]})
-        return evidence, unresolved, {"provider": "doubao_web_search", "search_log": search_log}
+        return evidence, unresolved, {"provider": "doubao_web_search", "search_log": search_log, "usage": {"search_requests": search_requests, "content_requests": content_requests}}

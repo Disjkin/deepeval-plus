@@ -15,6 +15,7 @@ def new_id(prefix: str) -> str:
 class Category(StrEnum):
     KNOWLEDGE_QA = "knowledge_qa"
     CULTURAL_CREATION = "cultural_creation"
+    DOCUMENT_UNDERSTANDING = "document_understanding"
 
 
 class FactCheckPolicy(StrEnum):
@@ -98,6 +99,21 @@ class ChecklistVersion(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
+class CaseAttachment(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("attachment"))
+    filename: str
+    extension: str = ""
+    content_hash: str
+    size_bytes: int = 0
+    storage_path: str
+    source_sheet: str
+    source_row: int
+    source_column: int | None = None
+    anchor_cell: str | None = None
+    extraction_status: str = "success"
+    error: str | None = None
+
+
 class CaseSnapshot(BaseModel):
     id: str = Field(default_factory=lambda: new_id("case"))
     dataset_id: str
@@ -109,6 +125,7 @@ class CaseSnapshot(BaseModel):
     answer: str = ""
     reference_material: str | None = None
     evaluation_as_of: date
+    attachments: list[CaseAttachment] = Field(default_factory=list)
     original_columns: dict[str, Any] = Field(default_factory=dict)
     content_hash: str
 
@@ -238,15 +255,15 @@ class RunConfig(BaseModel):
     precheck_profile: str | None = None
     search_enabled: bool = False
     search_provider: str = "doubao_web_search"
-    doubao_search_base_url: str = "https://open.feedcoopapi.com/search_api/web_search"
+    doubao_search_base_url: str = ""
     doubao_search_timeout_seconds: float = Field(default=30, gt=0)
     doubao_search_max_results: int = Field(default=5, ge=1, le=20)
-    browser_agent_base_url: str = "http://127.0.0.1:8010"
+    browser_agent_base_url: str = ""
     browser_agent_profile_id: str | None = None
     browser_agent_timeout_seconds: float = Field(default=30, gt=0)
     browser_agent_poll_interval_seconds: float = Field(default=1, gt=0)
-    max_search_requests: int = Field(default=8, ge=0)
-    max_content_requests: int = Field(default=12, ge=0)
+    max_search_requests: int = Field(default=100, ge=0)
+    max_content_requests: int = Field(default=300, ge=0)
     max_concurrency: int = Field(default=3, ge=1)
 
 

@@ -16,6 +16,9 @@ from .models import (
 )
 
 
+AUTO_EVIDENCE_SIMILARITY_THRESHOLD = 0.15
+
+
 def validate_item_results(
     results: Iterable[ItemResult], checklist: list[ChecklistItem], *, role: str
 ) -> list[str]:
@@ -36,6 +39,8 @@ def validate_item_results(
             errors.append(f"{result.checklist_id}: pass 必须为 4 分")
         if result.status is ItemStatus.PROBLEM and not result.findings:
             errors.append(f"{result.checklist_id}: problem 必须至少包含一个问题")
+        if result.status is ItemStatus.PROBLEM and (result.score is None or result.score >= 4):
+            errors.append(f"{result.checklist_id}: problem 必须带 0~3 分")
         if result.status in {ItemStatus.NOT_APPLICABLE, ItemStatus.NEEDS_VERIFICATION} and result.score is not None:
             errors.append(f"{result.checklist_id}: {result.status} 不允许带分数")
         for finding in result.findings:
@@ -68,7 +73,7 @@ def attach_evidence_to_findings(findings: list[Finding], evidence: list[Any]) ->
     usable = [
         item for item in evidence
         if getattr(item, "id", None)
-        and getattr(item, "url", None)
+        and (getattr(item, "url", None) or getattr(item, "source_type", "") == "document")
         and getattr(item, "retrieval_status", "success") == "success"
     ]
     if not usable:
@@ -94,7 +99,7 @@ def attach_evidence_to_findings(findings: list[Finding], evidence: list[Any]) ->
             )
             scored.append((similarity, item))
         scored.sort(key=lambda pair: pair[0], reverse=True)
-        if scored and scored[0][0] >= 0.04:
+        if scored and scored[0][0] >= AUTO_EVIDENCE_SIMILARITY_THRESHOLD:
             linked.append(finding.model_copy(update={"evidence_ids": [scored[0][1].id]}))
         else:
             linked.append(finding)

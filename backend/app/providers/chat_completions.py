@@ -14,6 +14,21 @@ def build_url(base_url: str, request_path: str) -> str:
     return f"{base_url.rstrip('/')}/{request_path.lstrip('/')}"
 
 
+def _first_choice(data: dict[str, Any]) -> dict[str, Any]:
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        error = data.get("error")
+        if isinstance(error, dict):
+            detail = error.get("message") or error.get("code") or error
+        else:
+            detail = error or preview(str(data))
+        raise ValueError(f"模型响应缺少 choices：{detail}")
+    choice = choices[0]
+    if not isinstance(choice, dict):
+        raise ValueError(f"模型响应 choices[0] 不是对象：{preview(str(choice))}")
+    return choice
+
+
 class ChatCompletionsProvider:
     """OpenAI 兼容 Chat Completions 客户端，带通用结构化输出回退。"""
 
@@ -118,7 +133,10 @@ class ChatCompletionsProvider:
                 _response, data = await self._post(fallback_payload)
             else:
                 raise
-        message = data.get("choices", [{}])[0].get("message", {})
+        choice = _first_choice(data)
+        message = choice.get("message", {})
+        if not isinstance(message, dict):
+            message = {}
         raw = message.get("content", "")
         reasoning_content = message.get("reasoning_content")
         raw_text = raw if isinstance(raw, str) else str(raw)
@@ -138,7 +156,7 @@ class ChatCompletionsProvider:
             raw_text=raw_text,
             parsed_payload=parsed,
             usage=data.get("usage"),
-            finish_reason=data.get("choices", [{}])[0].get("finish_reason"),
+            finish_reason=choice.get("finish_reason"),
             provider_request_id=data.get("id") or data.get("request_id"),
             latency_ms=round((time.perf_counter() - started) * 1000),
             parse_mode=parse_mode,

@@ -11,6 +11,7 @@ from ..providers.browser_agent_client import BrowserAgentError
 from ..providers.demo import DemoProvider
 from .evidence_service import BrowserAgentEvidenceService
 from .doubao_evidence_service import DoubaoEvidenceService
+from .document_evidence_service import DocumentEvidenceService
 
 
 def _error_text(stage: str, exc: Exception) -> str:
@@ -19,9 +20,10 @@ def _error_text(stage: str, exc: Exception) -> str:
 
 
 class EvaluationRunner:
-    def __init__(self, provider: DemoProvider | None = None, evidence_service: BrowserAgentEvidenceService | None = None):
+    def __init__(self, provider: DemoProvider | None = None, evidence_service: BrowserAgentEvidenceService | DoubaoEvidenceService | None = None, document_evidence_service: DocumentEvidenceService | None = None):
         self.provider = provider or DemoProvider()
         self.evidence_service = evidence_service
+        self.document_evidence_service = document_evidence_service
 
     async def run(
         self,
@@ -41,15 +43,29 @@ class EvaluationRunner:
 
         tasks = [asyncio.create_task(one(case)) for case in cases]
         completed_by_case: dict[str, CaseResult] = {}
-        for completed_count, task in enumerate(asyncio.as_completed(tasks), start=1):
-            result = await task
-            completed_by_case[result.case_snapshot_id] = result
-            # 保持原始数据顺序，同时让调用方可在每条 case 完成后持久化进度。
-            run.case_results = [completed_by_case[case.id] for case in cases if case.id in completed_by_case]
-            if on_case_complete:
-                callback_result = on_case_complete(result, completed_count, len(cases))
-                if inspect.isawaitable(callback_result):
-                    await callback_result
+        def cancel_pending_tasks() -> None:
+            for pending_task in tasks:
+                if not pending_task.done():
+                    pending_task.cancel()
+
+        try:
+            for completed_count, task in enumerate(asyncio.as_completed(tasks), start=1):
+                result = await task
+                completed_by_case[result.case_snapshot_id] = result
+                # 保持原始数据顺序，同时让调用方可在每条 case 完成后持久化进度。
+                run.case_results = [completed_by_case[case.id] for case in cases if case.id in completed_by_case]
+                if on_case_complete:
+                    callback_result = on_case_complete(result, completed_count, len(cases))
+                    if inspect.isawaitable(callback_result):
+                        await callback_result
+        except asyncio.CancelledError:
+            cancel_pending_tasks()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        except Exception:
+            cancel_pending_tasks()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
         run.finished_at = datetime.now(timezone.utc)
         if any(result.execution_status is ExecutionStatus.FAILURE for result in run.case_results):
             run.status = RunStatus.COMPLETED_WITH_WARNINGS if any(result.executor for result in run.case_results) else RunStatus.FAILED
@@ -66,13 +82,21 @@ class EvaluationRunner:
         evidence_pending = False
         precheck_claims = None
         precheck = getattr(self.provider, "precheck", None)
-        if run.config.search_enabled and precheck:
+        if run.config.search_enabled and case.category is not Category.DOCUMENT_UNDERSTANDING and precheck:
             try:
                 precheck_claims = await precheck(query=case.query, answer=case.answer, target_time=case.evaluation_as_of.isoformat())
             except Exception as exc:
                 evidence_pending = True
                 evidence_errors.append(f"precheck: {exc}")
-        if run.config.search_enabled:
+        if case.category is Category.DOCUMENT_UNDERSTANDING:
+            evidence_service = self.document_evidence_service or DocumentEvidenceService(ocr_base_url="", ocr_api_key=None)
+            try:
+                evidence, unresolved, _remote = await evidence_service.collect(run_id=run.id, case=case)
+                evidence_pending = bool(unresolved)
+            except Exception as exc:
+                evidence_pending = True
+                evidence_errors.append(f"document_evidence: {exc}")
+        elif run.config.search_enabled:
             if self.evidence_service:
                 evidence_service = self.evidence_service
             else:
@@ -141,7 +165,10 @@ class EvaluationRunner:
         if finder is not None:
             # 导出和后续统计只暴露去重后的新增问题；原始尝试仍由阶段记录保留（M5 接入完整 attempt 表）。
             finder = finder.model_copy(update={"findings": added_findings})
+        finder_errors = finder.errors if finder is not None else []
         if finder is None:
+            status = ExecutionStatus.PARTIAL_FAILURE
+        elif state is ScoreState.FAILED:
             status = ExecutionStatus.PARTIAL_FAILURE
         elif state in {ScoreState.PENDING, ScoreState.PROVISIONAL}:
             status = ExecutionStatus.WITH_PENDING
@@ -158,5 +185,5 @@ class EvaluationRunner:
             finder_score_state=state,
             evidence=evidence,
             execution_status=status,
-            errors=[*evidence_errors, *errors],
+            errors=[*evidence_errors, *errors, *finder_errors],
         )

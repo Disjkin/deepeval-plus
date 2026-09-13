@@ -19,11 +19,13 @@ def _category(value: Category | str) -> Category:
         "knowledge_qa": Category.KNOWLEDGE_QA,
         "文化创作": Category.CULTURAL_CREATION,
         "cultural_creation": Category.CULTURAL_CREATION,
+        "文档理解": Category.DOCUMENT_UNDERSTANDING,
+        "document_understanding": Category.DOCUMENT_UNDERSTANDING,
     }
     try:
         return aliases[value.strip()]
     except KeyError as exc:
-        raise ValueError("category 必须是知识问答/文化创作或对应英文值") from exc
+        raise ValueError("category 必须是知识问答/文化创作/文档理解或对应英文值") from exc
 
 
 def parse_checklist(markdown: str, *, category: Category | str, source_filename: str = "checklist.md") -> ChecklistVersion:
@@ -82,6 +84,14 @@ def parse_checklist(markdown: str, *, category: Category | str, source_filename:
                     fact_check_policy=fact_policy,
                 )
             )
+    seen_ids: set[str] = set()
+    duplicate_ids: list[str] = []
+    for item in items:
+        if item.id in seen_ids:
+            duplicate_ids.append(item.id)
+        seen_ids.add(item.id)
+    if duplicate_ids:
+        raise ValueError(f"规则维度号重复，生成了重复检查项 ID: {', '.join(sorted(set(duplicate_ids)))}")
     return ChecklistVersion(
         category=category,
         source_filename=source_filename,

@@ -60,3 +60,22 @@ def test_structured_request_repairs_non_json_once():
     assert response.parsed_payload == {"ok": True}
     assert response.format_repair_attempted is True
     assert calls == 2
+
+
+def test_empty_choices_reports_model_response_error():
+    async def handler(request: httpx.Request):
+        return httpx.Response(200, json={"id": "req-empty", "choices": [], "error": {"message": "content filtered"}})
+
+    provider = ChatCompletionsProvider(
+        base_url="https://model.test/v1",
+        request_path="chat/completions",
+        model="test",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        asyncio.run(provider.generate(ModelRequest(messages=[{"role": "user", "content": "test"}], output_schema_name="test")))
+    except ValueError as exc:
+        assert "缺少 choices" in str(exc)
+        assert "content filtered" in str(exc)
+    else:
+        raise AssertionError("empty choices should raise ValueError")
