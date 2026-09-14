@@ -84,7 +84,7 @@ class EvaluationRunner:
         precheck = getattr(self.provider, "precheck", None)
         if run.config.search_enabled and case.category is not Category.DOCUMENT_UNDERSTANDING and precheck:
             try:
-                precheck_claims = await precheck(query=case.query, answer=case.answer, target_time=case.evaluation_as_of.isoformat())
+                precheck_claims = await precheck(query=case.query, answer=case.answer, target_time=case.evaluation_as_of.isoformat(), history=case.history)
             except Exception as exc:
                 evidence_pending = True
                 evidence_errors.append(f"precheck: {exc}")
@@ -119,6 +119,7 @@ class EvaluationRunner:
                 stage_attempt_id=executor_attempt,
                 pending=run.config.provider == "demo_pending" or evidence_pending,
                 query=case.query,
+                history=case.history,
                 reference_material=case.reference_material,
                 evidence=evidence,
             )
@@ -155,6 +156,7 @@ class EvaluationRunner:
                 fail=run.config.provider == "demo_finder_failure",
                 query=case.query,
                 answer=case.answer,
+                history=case.history,
                 reference_material=case.reference_material,
                 evidence=evidence,
             )

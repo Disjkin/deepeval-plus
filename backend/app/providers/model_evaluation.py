@@ -30,13 +30,13 @@ class ChatCompletionsEvaluationProvider:
         self.precheck_provider = precheck
         self.precheck_model = precheck_model
 
-    async def precheck(self, *, query: str, answer: str, target_time: str) -> list[dict[str, Any]]:
+    async def precheck(self, *, query: str, answer: str, target_time: str, history: str | None = None) -> list[dict[str, Any]]:
         if not self.precheck_provider:
             return []
         request = ModelRequest(
             messages=[
                 {"role": "system", "content": "你只负责提取需要核验的现实事实陈述，不负责评分。只返回 JSON：{claims:[{claim_id,statement,context,target_time}]}。虚构、比喻和审美判断不要提取。"},
-                {"role": "user", "content": json.dumps({"query": query, "answer": answer, "target_time": target_time}, ensure_ascii=False)},
+                {"role": "user", "content": json.dumps({"history": history, "query": query, "answer": answer, "target_time": target_time}, ensure_ascii=False)},
             ],
             output_schema_name="precheck_claims",
             generation_options={"temperature": 0, "max_tokens": self.precheck_provider.max_output_tokens},
@@ -68,7 +68,7 @@ class ChatCompletionsEvaluationProvider:
             })
         return claims
 
-    async def evaluate_executor(self, *, run_case_id: str, answer: str, checklist: list[ChecklistItem], stage_attempt_id: str, pending: bool = False, query: str = "", reference_material: str | None = None, evidence: list[Any] | None = None, **kwargs) -> list[ItemResult]:
+    async def evaluate_executor(self, *, run_case_id: str, answer: str, checklist: list[ChecklistItem], stage_attempt_id: str, pending: bool = False, query: str = "", history: str | None = None, reference_material: str | None = None, evidence: list[Any] | None = None, **kwargs) -> list[ItemResult]:
         return await self._evaluate(
             provider=self.executor,
             role="executor",
@@ -76,13 +76,14 @@ class ChatCompletionsEvaluationProvider:
             stage_attempt_id=stage_attempt_id,
             query=query,
             answer=answer,
+            history=history,
             checklist=checklist,
             reference_material=reference_material,
             evidence=evidence or [],
             context_note="事实证据不足时使用 needs_verification，不要猜测。" if pending else "",
         )
 
-    async def evaluate_finder(self, *, run_case_id: str, executor_items: list[ItemResult], checklist: list[ChecklistItem], stage_attempt_id: str, fail: bool = False, query: str = "", answer: str = "", reference_material: str | None = None, evidence: list[Any] | None = None, **kwargs) -> list[ItemResult]:
+    async def evaluate_finder(self, *, run_case_id: str, executor_items: list[ItemResult], checklist: list[ChecklistItem], stage_attempt_id: str, fail: bool = False, query: str = "", answer: str = "", history: str | None = None, reference_material: str | None = None, evidence: list[Any] | None = None, **kwargs) -> list[ItemResult]:
         executor_json = [item.model_dump(mode="json") for item in executor_items]
         return await self._evaluate(
             provider=self.finder,
@@ -91,23 +92,26 @@ class ChatCompletionsEvaluationProvider:
             stage_attempt_id=stage_attempt_id,
             query=query,
             answer=answer,
+            history=history,
             checklist=checklist,
             reference_material=reference_material,
             evidence=evidence or [],
             context_note="只能补充当前 checklist 内执行者遗漏的问题；不能覆盖执行者结果。\n执行者结果：" + json.dumps(executor_json, ensure_ascii=False),
         )
 
-    async def _evaluate(self, *, provider, role: str, run_case_id: str, stage_attempt_id: str, query: str, answer: str, checklist: list[ChecklistItem], reference_material: str | None, evidence: list[Any], context_note: str) -> list[ItemResult]:
+    async def _evaluate(self, *, provider, role: str, run_case_id: str, stage_attempt_id: str, query: str, answer: str, history: str | None, checklist: list[ChecklistItem], reference_material: str | None, evidence: list[Any], context_note: str) -> list[ItemResult]:
         item_schema = [{"checklist_id": item.id, "label": item.label, "criterion": item.criterion, "score_rules": item.score_rules} for item in checklist]
         evidence_text = [{"id": item.id, "title": item.title, "url": item.url, "excerpt": item.excerpt} for item in evidence]
+        history_instruction = "history 是当前轮之前的对话历史，只用于理解当前 query。只评价当前 answer，不单独评价 history 中的历史回答；只有历史内容影响当前 answer 时，才将上下文继承、指代理解、约束延续或前后一致性问题计入评分。" if history else ""
         prompt = {
             "role": role,
+            "history": history,
             "query": query,
             "answer": answer,
             "reference_material": reference_material,
             "checklist": item_schema,
             "evidence": evidence_text,
-            "instruction": "只返回 JSON，格式为 {items:[{checklist_id,status,score,rationale,findings,pending_concerns}]}。必须覆盖每个 checklist_id。status 只能是 pass/problem/not_applicable/needs_verification；分数只能是 0/1/2/3/4。status=problem 时 findings 必须至少包含一个对象，并写明 summary、explanation、score；没有问题时只能使用 pass 或 needs_verification。findings.evidence_ids 只能填写给定证据的 ID；凡是由事实、时效、来源或证据冲突导致的问题，都要填写对应 evidence_ids。" + context_note,
+            "instruction": "只返回 JSON，格式为 {items:[{checklist_id,status,score,rationale,findings,pending_concerns}]}。必须覆盖每个 checklist_id。status 只能是 pass/problem/not_applicable/needs_verification；分数只能是 0/1/2/3/4。status=problem 时 findings 必须至少包含一个对象，并写明 summary、explanation、score；没有问题时只能使用 pass 或 needs_verification。findings.evidence_ids 只能填写给定证据的 ID；凡是由事实、时效、来源或证据冲突导致的问题，都要填写对应 evidence_ids。" + history_instruction + context_note,
         }
         request = ModelRequest(
             messages=[

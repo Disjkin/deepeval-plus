@@ -18,6 +18,11 @@ class Category(StrEnum):
     DOCUMENT_UNDERSTANDING = "document_understanding"
 
 
+class EvaluationMode(StrEnum):
+    SINGLE_TURN = "single_turn"
+    MULTI_TURN = "multi_turn"
+
+
 class FactCheckPolicy(StrEnum):
     AS_NEEDED = "as_needed"
     REQUIRED = "required"
@@ -123,6 +128,7 @@ class CaseSnapshot(BaseModel):
     category: Category
     query: str
     answer: str = ""
+    history: str | None = None
     reference_material: str | None = None
     evaluation_as_of: date
     attachments: list[CaseAttachment] = Field(default_factory=list)
@@ -284,6 +290,7 @@ class Dataset(BaseModel):
     id: str = Field(default_factory=lambda: new_id("dataset"))
     filename: str
     source_sheet: str
+    evaluation_mode: EvaluationMode = EvaluationMode.SINGLE_TURN
     cases: list[CaseSnapshot]
     headers: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

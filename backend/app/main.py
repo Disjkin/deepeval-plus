@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
 from .config import default_env_path, load_env_file, read_env_file, write_env_value
-from .domain.models import Category, Run, RunConfig, RunStatus
+from .domain.models import Category, EvaluationMode, Run, RunConfig, RunStatus
 from .domain.scoring import attach_evidence_to_findings, deduplicate_findings, enrich_findings_with_rationale
 from .providers.chat_completions import ChatCompletionsProvider
 from .providers.model_evaluation import ChatCompletionsEvaluationProvider
@@ -117,6 +117,7 @@ def _dataset_import_summary(dataset) -> dict:
         "id": dataset.id,
         "filename": dataset.filename,
         "source_sheet": dataset.source_sheet,
+        "evaluation_mode": dataset.evaluation_mode.value,
         "case_count": len(dataset.cases),
         "attachment_count": attachment_count,
         "categories": sorted({case.category.value for case in dataset.cases}),
@@ -293,13 +294,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return {"preview": version.model_dump(mode="json"), "saved": True}
 
     @app.post("/api/datasets/import")
-    async def import_dataset(file: UploadFile = File(...), sheet_name: str | None = Form(None), default_category: str | None = Form(None)):
+    async def import_dataset(file: UploadFile = File(...), sheet_name: str | None = Form(None), default_category: str | None = Form(None), evaluation_mode: str = Form(EvaluationMode.SINGLE_TURN.value)):
         upload_dir = Path(".local/uploads")
         upload_dir.mkdir(parents=True, exist_ok=True)
         temp_path = upload_dir / f"upload_{Path(file.filename or 'cases.xlsx').name}"
         temp_path.write_bytes(await file.read())
         try:
-            dataset = import_xlsx(temp_path, sheet_name=sheet_name, default_category=default_category, attachment_dir=Path(".local/document_files"))
+            dataset = import_xlsx(temp_path, sheet_name=sheet_name, default_category=default_category, attachment_dir=Path(".local/document_files"), evaluation_mode=evaluation_mode)
         except ValueError as exc:
             raise HTTPException(400, detail={"code": "DATASET_INVALID", "message": str(exc)}) from exc
         app.state.store.save_dataset(dataset)

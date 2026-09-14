@@ -5,7 +5,7 @@ import zipfile
 import pytest
 from openpyxl import Workbook, load_workbook
 
-from app.domain.models import CaseResult, Category, Dataset, ExecutionStatus, Run, RunConfig, RunStatus
+from app.domain.models import CaseResult, Category, Dataset, EvaluationMode, ExecutionStatus, Run, RunConfig, RunStatus
 from app.services.checklist_service import parse_checklist
 from app.services.export import MAIN_COLUMNS, export_run
 from app.services.imports import import_xlsx
@@ -69,6 +69,33 @@ def test_xlsx_import_preserves_order_and_empty_answer(tmp_path):
     assert [case.original_case_id for case in dataset.cases] == ["c1", "c2"]
     assert dataset.cases[1].answer == ""
     assert dataset.cases[1].original_columns["extra"] == "空回答"
+    assert dataset.evaluation_mode is EvaluationMode.SINGLE_TURN
+
+
+def test_multi_turn_xlsx_import_requires_history(tmp_path):
+    path = tmp_path / "multi_missing_history.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["case_id", "category", "query", "answer"])
+    sheet.append(["c1", "知识问答", "第四轮问题", "第四轮回答"])
+    workbook.save(path)
+
+    with pytest.raises(ValueError, match="多轮评测缺少必需列 history"):
+        import_xlsx(path, evaluation_mode="multi_turn")
+
+
+def test_multi_turn_xlsx_import_stores_history_cell(tmp_path):
+    path = tmp_path / "multi.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["case_id", "category", "history", "query", "answer"])
+    sheet.append(["c1", "知识问答", "用户：前三轮\n助手：前三轮回答", "第四轮问题", "第四轮回答"])
+    workbook.save(path)
+
+    dataset = import_xlsx(path, evaluation_mode="multi_turn")
+
+    assert dataset.evaluation_mode is EvaluationMode.MULTI_TURN
+    assert dataset.cases[0].history == "用户：前三轮\n助手：前三轮回答"
 
 
 def test_xlsx_import_uses_sheet_name_in_dataset_id(tmp_path):

@@ -60,6 +60,51 @@ def test_finder_validation_failure_marks_case_partial_and_reports_errors():
     assert any("pass 必须为 4 分" in error for error in case_result.errors)
 
 
+def test_runner_passes_history_to_executor_and_finder():
+    class HistoryProvider:
+        def __init__(self):
+            self.executor_history = None
+            self.finder_history = None
+
+        async def evaluate_executor(self, **kwargs):
+            self.executor_history = kwargs.get("history")
+            return [
+                ItemResult(
+                    run_case_id=kwargs["run_case_id"],
+                    stage_attempt_id=kwargs["stage_attempt_id"],
+                    role="executor",
+                    checklist_id=item.id,
+                    status=ItemStatus.PASS,
+                    score=4,
+                )
+                for item in kwargs["checklist"]
+            ]
+
+        async def evaluate_finder(self, **kwargs):
+            self.finder_history = kwargs.get("history")
+            return [
+                ItemResult(
+                    run_case_id=kwargs["run_case_id"],
+                    stage_attempt_id=kwargs["stage_attempt_id"],
+                    role="finder",
+                    checklist_id=item.id,
+                    status=ItemStatus.PASS,
+                    score=4,
+                )
+                for item in kwargs["checklist"]
+            ]
+
+    provider = HistoryProvider()
+    history_case = case()
+    history_case.history = "用户：前三轮\n助手：前三轮回答"
+    run = Run(id="r", dataset_id="d", checklist_version_ids={Category.KNOWLEDGE_QA: "cv"}, config=RunConfig())
+
+    asyncio.run(EvaluationRunner(provider=provider).run(run, [history_case], {Category.KNOWLEDGE_QA: version()}))
+
+    assert provider.executor_history == history_case.history
+    assert provider.finder_history == history_case.history
+
+
 def test_cancelling_runner_cancels_in_flight_case_tasks():
     class SlowProvider:
         def __init__(self):
